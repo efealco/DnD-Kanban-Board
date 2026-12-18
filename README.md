@@ -1,97 +1,96 @@
-Kanban Board
+# Kanban Board
 
-![image](https://raw.githubusercontent.com/efealco/DnD-Kanban-Board/main/kanban/public/kanban-board.png)
+A drag-and-drop Kanban board that keeps your cards across reloads and stays in sync between open browser tabs.
 
+**Live demo:** https://efealco.github.io/DnD-Kanban-Board/
 
-A simple yet powerful Kanban Board application built with React and TypeScript. This project showcases efficient state management and provides a clean and intuitive user interface for managing tasks effectively.
+![Kanban board screenshot](docs/screenshot.png)
 
-Table of Contents
+## Features
 
-	•	Features
-	•	Technologies Used
-	•	Getting Started
-	•	Usage
-	•	Contributing
-	•	License
-	•	Contact
+- **Drag and drop** cards between and within columns, with mouse, touch, or keyboard.
+- **Create** a card from the Create dialog; it lands in the first column.
+- **Remove** a card with its delete button.
+- **Search** filters cards by title as you type.
+- **Persistence:** the board is saved in `localStorage`, so it survives reloads.
+- **Cross-tab sync:** changes in one tab appear in every other open tab immediately.
+- **Demo data:** the first visit starts with a small, realistic board.
 
-Features
+## Tech stack
 
-	•	Drag and Drop: Easily move tasks between different columns.
-	•	Responsive Design: Works seamlessly on both desktop and mobile devices.
-	•	Real-time Updates: Changes are reflected in real time for a smooth user experience.
-	•	Customizable Themes: Switch between light and dark modes for a personalized look.
-	•	Persistent Storage: Store your tasks using local storage.
+| Area            | Technology                                              |
+| --------------- | ------------------------------------------------------- |
+| UI              | React 18, TypeScript, MUI 7                             |
+| Drag and drop   | @dnd-kit/core, @dnd-kit/sortable                        |
+| State           | Zustand with the `persist` middleware                   |
+| Cross-tab sync  | BroadcastChannel, with a `storage`-event fallback       |
+| Build           | Vite                                                    |
+| Tests           | Vitest, Testing Library, jsdom                          |
+| Lint            | ESLint (flat config), typescript-eslint, react-hooks    |
+| CI / deploy     | GitHub Actions, GitHub Pages                            |
 
-Technologies Used
+## Architecture & decisions
 
-	•	React: For building the user interface.
-	•	TypeScript: For type safety and improved developer experience.
-	•	PostCSS: For processing CSS with future syntax and features.
-	•	Classnames: For conditionally applying CSS classes.
-	•	React Router: For handling navigation.
-	•	MUI (Material UI): For creating responsive layouts and UI components.
-	•	DndKit: For implementing drag-and-drop functionality with @dnd-kit/core and @dnd-kit/sortable.
-	•	Emotion: For CSS-in-JS styling with @emotion/react and @emotion/styled.
+### Why Zustand with `persist`
 
-Getting Started
+The board is a small amount of normalised data (columns that hold ordered card ids, plus a map of cards). Several components read different slices of it, and drag handlers need to read the latest state outside of React rendering.
 
-Prerequisites
+- **Zustand** keeps the store outside the React tree, so handlers can call `useBoardStore.getState()` and always see current data. Selectors subscribe each component only to the slice it renders, so moving one card does not re-render the whole board.
+- **`persist`** handles reading and writing `localStorage` and rehydrating on load, so persistence is a single configuration option rather than hand-written serialisation.
+- **Actions live in the store** (`addCard`, `removeCard`, `moveCard`). They can be unit-tested without rendering, and the UI never mutates state directly.
 
-	•	Node.js (v14 or later)
-	•	npm or yarn
+### Why BroadcastChannel
 
-Installation
+Cross-tab sync needs to push a change to other tabs as it happens. Two options were considered:
 
-	1.	Clone the repository:
+- **`storage` events alone** work everywhere, but they are a side effect of writing to `localStorage`, and the payload has to go through storage, which is awkward for a message bus.
+- **BroadcastChannel** is a purpose-built message bus for same-origin tabs. It delivers messages to other tabs only, which keeps echo handling simple.
 
-git clone https://github.com/efealco/DnD-Kanban-Board.git
+`src/board/sync.ts` uses BroadcastChannel when it is available and falls back to writing a dedicated `kanban-board:sync` key that the other tabs observe through the `storage` event. Each tab tags its messages with a source id and ignores its own. Incoming snapshots are validated before they are applied, and applying a remote snapshot does not re-broadcast it.
 
+`localStorage` remains the source of truth for reloads. Sync only keeps live tabs current.
 
-	2.	Navigate to the project directory:
+### How drag-and-drop state flows
 
-cd kanban-board
+1. The store holds `columns` (ordered card ids) and `cards` (id to card). Rendering reads only from the store.
+2. `dragStart` records the active card id for the drag overlay.
+3. `dragOver` moves the card to another column by calling `moveCard` as soon as the pointer crosses into it, so the preview and the stored order match.
+4. `dragEnd` reorders within a column by calling `moveCard` with the target index.
+5. Every store change is persisted and broadcast to other tabs, which render the same order.
 
+Drag handlers never keep their own copy of the order. This avoids the common bug where the UI and the data drift apart after a cancelled or cross-column drag.
 
-	3.	Install dependencies:
+## Getting started
 
-npm install
-# or
-yarn install
+Requirements: Node.js 22 or later, and npm.
 
+```bash
+cd kanban
+npm ci            # install dependencies
+npm start         # dev server on http://localhost:3000
+```
 
-	4.	Start the development server:
+Other scripts (run from `kanban/`):
 
-npm start
-# or
-yarn start
+```bash
+npm run test:run  # run the test suite once
+npm test          # run tests in watch mode
+npm run lint      # ESLint
+npm run build     # type-check, then build to kanban/build
+npm run preview   # serve the production build locally
+```
 
+To build for GitHub Pages under `/DnD-Kanban-Board/`:
 
-	5.	Open your browser and navigate to http://localhost:3000 to view the application.
+```bash
+VITE_BASE=/DnD-Kanban-Board/ npm run build
+```
 
-Usage
+## Deployment
 
-	•	Create new tasks by filling out the form in the “To Do” column.
-	•	Drag and drop tasks between “To Do,” “In Progress,” and “Done” columns.
-	•	Click on a task to edit or delete it.
+- `.github/workflows/ci.yml` runs lint, tests, and the build on pull requests and on pushes to `main`.
+- `.github/workflows/deploy.yml` builds with `VITE_BASE=/DnD-Kanban-Board/` and publishes `kanban/build` to GitHub Pages on pushes to `main`, or manually via workflow dispatch.
 
-Contributing
+## License
 
-Contributions are welcome! Please follow these steps to contribute:
-
-	1.	Fork the repository.
-	2.	Create a new branch (git checkout -b feature/YourFeature).
-	3.	Make your changes and commit them (git commit -m 'Add new feature').
-	4.	Push to the branch (git push origin feature/YourFeature).
-	5.	Open a pull request.
-
-License
-
-This project is licensed under the MIT License. See the LICENSE file for details.
-
-Contact
-
-For questions, feel free to reach out:
-
-	•	Your Name: alcoefe@gmail.com
-	•	GitHub: efealco
+MIT. See [LICENSE](LICENSE).
