@@ -21,13 +21,14 @@ import { BoardColumn } from './BoardColumn';
 interface BoardProps {
   /** Free-text filter; cards whose title does not contain it are hidden. */
   searchQuery: string;
+  onEditCard: (cardId: CardId) => void;
 }
 
 /**
  * Drag-and-drop board. The store is the single source of truth: drag handlers
  * only call store actions, and the rendered order always comes from the store.
  */
-export function Board({ searchQuery }: BoardProps) {
+export function Board({ searchQuery, onEditCard }: BoardProps) {
   const columns = useBoardStore((state) => state.columns);
   const cards = useBoardStore((state) => state.cards);
   const moveCard = useBoardStore((state) => state.moveCard);
@@ -35,7 +36,7 @@ export function Board({ searchQuery }: BoardProps) {
   const [activeCardId, setActiveCardId] = useState<CardId | null>(null);
 
   const sensors = useSensors(
-    // A small distance threshold keeps plain clicks (e.g. the delete button) from starting a drag.
+    // A small distance threshold keeps plain clicks (e.g. the buttons on a card) from starting a drag.
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
@@ -70,8 +71,7 @@ export function Board({ searchQuery }: BoardProps) {
     const state = useBoardStore.getState();
     const target = state.columns.find((column) => column.id === toColumnId);
     if (!target) return;
-    const index =
-      overId === toColumnId ? target.cardIds.length : target.cardIds.indexOf(overId);
+    const index = overId === toColumnId ? target.cardIds.length : target.cardIds.indexOf(overId);
     moveCard(activeId, toColumnId, index);
   };
 
@@ -93,6 +93,7 @@ export function Board({ searchQuery }: BoardProps) {
   };
 
   const activeCard = activeCardId ? cards[activeCardId] : undefined;
+  const noMatches = needle && columns.every((column) => visibleCards(column.cardIds).length === 0);
 
   return (
     <DndContext
@@ -103,33 +104,34 @@ export function Board({ searchQuery }: BoardProps) {
       onDragEnd={handleDragEnd}
       onDragCancel={() => setActiveCardId(null)}
     >
+      <Typography variant="caption" color="text.secondary" component="p" sx={{ mb: 1.5 }}>
+        Drag with a mouse or touch, or focus a card, press Space to pick it up, use the arrow keys, then Space to drop.
+      </Typography>
       <Box
         sx={{
-          display: 'flex',
-          alignItems: 'flex-start',
+          display: 'grid',
           gap: 2,
-          overflowX: 'auto',
-          pb: 2,
-          minHeight: 'calc(100vh - 160px)',
+          alignItems: 'start',
+          gridTemplateColumns: {
+            xs: 'minmax(0, 1fr)',
+            sm: 'repeat(2, minmax(0, 1fr))',
+            lg: 'repeat(auto-fit, minmax(220px, 1fr))',
+          },
         }}
       >
-        {columns.map((column) => {
-          const columnCards = visibleCards(column.cardIds);
-          return (
-            <BoardColumn
-              key={column.id}
-              column={column}
-              cards={columnCards}
-              totalCount={column.cardIds.length}
-              onRemoveCard={removeCard}
-            />
-          );
-        })}
+        {columns.map((column) => (
+          <BoardColumn
+            key={column.id}
+            column={column}
+            cards={visibleCards(column.cardIds)}
+            totalCount={column.cardIds.length}
+            onEditCard={onEditCard}
+            onRemoveCard={removeCard}
+          />
+        ))}
       </Box>
-      <DragOverlay>
-        {activeCard ? <BoardCard title={activeCard.title} overlay /> : null}
-      </DragOverlay>
-      {needle && columns.every((column) => visibleCards(column.cardIds).length === 0) ? (
+      <DragOverlay>{activeCard ? <BoardCard card={activeCard} overlay /> : null}</DragOverlay>
+      {noMatches ? (
         <Typography color="text.secondary" sx={{ mt: 2 }}>
           No cards match “{searchQuery.trim()}”.
         </Typography>

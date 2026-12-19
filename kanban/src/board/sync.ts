@@ -10,6 +10,9 @@
 import type { StoreApi } from 'zustand';
 import type { BoardSnapshot } from './types';
 import type { BoardStore } from './store';
+import { sanitizeSnapshot } from './sanitize';
+
+export { isBoardSnapshot } from './sanitize';
 
 export const BOARD_SYNC_CHANNEL = 'kanban-board-sync';
 export const BOARD_SYNC_STORAGE_KEY = 'kanban-board:sync';
@@ -82,24 +85,6 @@ export function createDefaultTransport(): SyncTransport {
   return createStorageTransport();
 }
 
-export function isBoardSnapshot(value: unknown): value is BoardSnapshot {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<BoardSnapshot>;
-  return (
-    Array.isArray(candidate.columns) &&
-    candidate.columns.every(
-      (column) =>
-        column &&
-        typeof column.id === 'string' &&
-        typeof column.title === 'string' &&
-        Array.isArray(column.cardIds) &&
-        column.cardIds.every((id) => typeof id === 'string'),
-    ) &&
-    !!candidate.cards &&
-    typeof candidate.cards === 'object'
-  );
-}
-
 function pickSnapshot(state: BoardStore): BoardSnapshot {
   return { columns: state.columns, cards: state.cards };
 }
@@ -122,10 +107,12 @@ export function connectBoardSync(
   });
 
   const unsubscribeTransport = transport.subscribe((message) => {
-    if (message.sourceId === sourceId || !isBoardSnapshot(message.snapshot)) return;
+    if (message.sourceId === sourceId) return;
+    const snapshot = sanitizeSnapshot(message.snapshot);
+    if (!snapshot) return;
     applyingRemote = true;
     try {
-      store.setState(message.snapshot);
+      store.setState(snapshot);
     } finally {
       applyingRemote = false;
     }

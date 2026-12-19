@@ -1,21 +1,51 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { createSeedBoard } from './seed';
-import type { BoardSnapshot, CardId, ColumnId } from './types';
+import {
+  applyBoardAction,
+  createCardInSnapshot,
+  deleteCardInSnapshot,
+  moveCardInSnapshot,
+  updateCardInSnapshot,
+  type BoardAction,
+} from './ops';
+import { sanitizeSnapshot } from './sanitize';
+import type { BoardSnapshot, CardDraft, CardId, CardPatch, ColumnId } from './types';
 
 export const BOARD_STORAGE_KEY = 'kanban-board';
-const STORAGE_VERSION = 1;
+/** v1: columns + cards with a title only. v2: rich card model (priority, labels, due date, checklist). */
+const STORAGE_VERSION = 2;
+
+export interface AddCardOptions extends Partial<Omit<CardDraft, 'title'>> {
+  /** Column to add to; defaults to the first column. */
+  columnId?: ColumnId;
+  /** Explicit id, used by the AI tools so proposals can reference cards before they exist. */
+  id?: CardId;
+}
+
+export interface ApplyResult {
+  action: BoardAction;
+  ok: boolean;
+  error?: string;
+}
 
 export interface BoardActions {
-  /** Appends a card to the first column. Returns the new card id, or null for blank titles. */
-  addCard: (title: string) => CardId | null;
+  /** Adds a card. Returns the new card id, or null for blank titles. */
+  addCard: (title: string, options?: AddCardOptions) => CardId | null;
   /** Removes a card from the board. Unknown ids are ignored. */
   removeCard: (cardId: CardId) => void;
+  /** Updates fields of an existing card. Unknown ids are ignored. */
+  updateCard: (cardId: CardId, patch: CardPatch) => void;
   /**
    * Moves a card into `toColumnId` at `toIndex`, where the index refers to the
    * target list after the card has been taken out of its current position.
    */
   moveCard: (cardId: CardId, toColumnId: ColumnId, toIndex: number) => void;
+  /**
+   * Applies reviewed AI or user actions in order. Each action is checked against
+   * the state left by the previous one; failed actions are reported, not thrown.
+   */
+  applyActions: (actions: BoardAction[]) => ApplyResult[];
 }
 
 export type BoardStore = BoardSnapshot & BoardActions;
@@ -27,6 +57,10 @@ export function createCardId(): CardId {
   return `card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function pickSnapshot(state: BoardSnapshot): BoardSnapshot {
+  return { columns: state.columns, cards: state.cards };
+}
+
 /**
  * Creates an independent board store. The app uses the singleton `useBoardStore`;
  * tests create their own instances.
@@ -36,78 +70,54 @@ export function createBoardStore(
 ): UseBoundStore<StoreApi<BoardStore>> {
   return create<BoardStore>()(
     persist(
-      (set, get) => ({
-        ...initial,
+      (set, get) => {
+        /** Runs a pure op against the current snapshot and commits it on success. */
+        const commit = (run: (snapshot: BoardSnapshot) => { ok: true; snapshot: BoardSnapshot } | { ok: false; error: string }) => {
+          const result = run(pickSnapshot(get()));
+          if (result.ok) set(result.snapshot);
+          return result;
+        };
 
-        addCard: (rawTitle) => {
-          const title = rawTitle.trim();
-          const { columns } = get();
-          const [firstColumn] = columns;
-          if (!title || !firstColumn) return null;
+        return {
+          ...initial,
 
-          const id = createCardId();
-          set((state) => ({
-            cards: { ...state.cards, [id]: { id, title } },
-            columns: state.columns.map((column) =>
-              column.id === firstColumn.id
-                ? { ...column, cardIds: [...column.cardIds, id] }
-                : column,
-            ),
-          }));
-          return id;
-        },
+          addCard: (rawTitle, options = {}) => {
+            const { columnId, id, ...draft } = options;
+            const cardId = id ?? createCardId();
+            const result = commit((snapshot) =>
+              createCardInSnapshot(snapshot, cardId, columnId, { ...draft, title: rawTitle.trim() }),
+            );
+            return result.ok ? cardId : null;
+          },
 
-        removeCard: (cardId) => {
-          if (!get().cards[cardId]) return;
-          set((state) => {
-            const { [cardId]: _removed, ...cards } = state.cards;
-            return {
-              cards,
-              columns: state.columns.map((column) =>
-                column.cardIds.includes(cardId)
-                  ? { ...column, cardIds: column.cardIds.filter((id) => id !== cardId) }
-                  : column,
-              ),
-            };
-          });
-        },
+          removeCard: (cardId) => {
+            commit((snapshot) => deleteCardInSnapshot(snapshot, cardId));
+          },
 
-        moveCard: (cardId, toColumnId, toIndex) => {
-          const { columns } = get();
-          const target = columns.find((column) => column.id === toColumnId);
-          if (!target || !columns.some((column) => column.cardIds.includes(cardId))) {
-            return;
-          }
+          updateCard: (cardId, patch) => {
+            commit((snapshot) => updateCardInSnapshot(snapshot, cardId, patch));
+          },
 
-          set((state) => ({
-            columns: state.columns.map((column) => {
-              const withoutCard = column.cardIds.filter((id) => id !== cardId);
-              if (column.id !== toColumnId) {
-                return withoutCard.length === column.cardIds.length
-                  ? column
-                  : { ...column, cardIds: withoutCard };
-              }
-              const index = Math.min(Math.max(toIndex, 0), withoutCard.length);
-              return {
-                ...column,
-                cardIds: [
-                  ...withoutCard.slice(0, index),
-                  cardId,
-                  ...withoutCard.slice(index),
-                ],
-              };
-            }),
-          }));
-        },
-      }),
+          moveCard: (cardId, toColumnId, toIndex) => {
+            commit((snapshot) => moveCardInSnapshot(snapshot, cardId, toColumnId, toIndex));
+          },
+
+          applyActions: (actions) => {
+            const results: ApplyResult[] = [];
+            for (const action of actions) {
+              const result = commit((snapshot) => applyBoardAction(snapshot, action));
+              results.push(result.ok ? { action, ok: true } : { action, ok: false, error: result.error });
+            }
+            return results;
+          },
+        };
+      },
       {
         name: BOARD_STORAGE_KEY,
         version: STORAGE_VERSION,
         storage: createJSONStorage(() => localStorage),
-        partialize: (state): BoardSnapshot => ({
-          columns: state.columns,
-          cards: state.cards,
-        }),
+        partialize: (state): BoardSnapshot => pickSnapshot(state),
+        migrate: (persisted) => sanitizeSnapshot(persisted) ?? createSeedBoard(),
       },
     ),
   );
