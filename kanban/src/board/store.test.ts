@@ -119,3 +119,59 @@ describe('board store', () => {
     ]);
   });
 });
+
+describe('rich card model and persistence', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('adds and updates the new card fields', () => {
+    const store = createBoardStore(emptyBoard());
+    const id = store.getState().addCard('Plan launch', { priority: 'high', labels: ['ops'], dueDate: '2027-02-01' })!;
+
+    store.getState().updateCard(id, { description: 'Coordinate with support', checklist: [{ id: 'i1', text: 'Draft', done: false }] });
+
+    expect(store.getState().cards[id]).toMatchObject({
+      priority: 'high',
+      labels: ['ops'],
+      dueDate: '2027-02-01',
+      description: 'Coordinate with support',
+      checklist: [{ id: 'i1', text: 'Draft', done: false }],
+    });
+  });
+
+  it('migrates version 1 persisted state to the rich card model', () => {
+    localStorage.setItem(
+      BOARD_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        state: {
+          columns: [{ id: 'todo', title: 'To Do', cardIds: ['old-1'] }],
+          cards: { 'old-1': { id: 'old-1', title: 'Legacy card' } },
+        },
+      }),
+    );
+
+    const store = createBoardStore(emptyBoard());
+    const migrated = store.getState().cards['old-1'];
+
+    expect(migrated).toMatchObject({ title: 'Legacy card', priority: 'medium', labels: [], dueDate: null, checklist: [] });
+    expect(store.getState().columns[0].cardIds).toEqual(['old-1']);
+  });
+
+  it('falls back to the seed board when persisted data is unusable', () => {
+    localStorage.setItem(BOARD_STORAGE_KEY, JSON.stringify({ version: 1, state: { columns: 'bad' } }));
+    const store = createBoardStore(emptyBoard());
+    expect(store.getState().columns.map((column) => column.title)).toContain('In Progress');
+  });
+
+  it('applies a batch of actions and reports the ones that fail', () => {
+    const store = createBoardStore(emptyBoard());
+    const results = store.getState().applyActions([
+      { type: 'create_card', cardId: 'card-x', columnId: 'todo', card: { title: 'New' } },
+      { type: 'move_card', cardId: 'card-x', columnId: 'done', position: 0 },
+      { type: 'delete_card', cardId: 'missing' },
+    ]);
+
+    expect(results.map((result) => result.ok)).toEqual([true, true, false]);
+    expect(store.getState().columns[1].cardIds).toEqual(['card-x']);
+  });
+});
